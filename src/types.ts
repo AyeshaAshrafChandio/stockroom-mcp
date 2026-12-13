@@ -165,6 +165,7 @@ export interface OverviewDto {
 export interface BillingSummaryDto {
   periodMonth: string;
   currentPlan: 'starter' | 'growth' | 'enterprise';
+  billingStatus?: string;
   monthlyMcpLimit: number;
   skuLimit: number;
   mcpCallsUsed: number;

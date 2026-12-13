@@ -1,10 +1,19 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "stockroom-mcp-worker",
+  "name": "stockroom-mcp",
   "main": "workers/mcp-worker.ts",
-  "compatibility_date": "2026-12-13",
+  "compatibility_date": "2025-12-01",
   "compatibility_flags": ["nodejs_compat"],
   "observability": {
     "enabled": true
   }
+  // Bind Cloudflare Hyperdrive (with caching disabled for PostgreSQL RLS safety)
+  // via `npx wrangler hyperdrive create stockroom-neon-db --connection-string="<NEON_URL>" --caching-disabled=true`
+  // or via Cloudflare Dashboard -> Workers & Pages -> stockroom-mcp -> Settings -> Bindings:
+  // "hyperdrive": [
+  //   {
+  //     "binding": "HYPERDRIVE",
+  //     "id": "<YOUR_HYPERDRIVE_CONFIG_ID>"
+  //   }
+  // ]
 }

@@ -21,6 +21,13 @@ export interface DbClient extends DbExecutor {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function normalizePgResult<T>(res: unknown): QueryResult<T> {
+  const item = Array.isArray(res) ? res[res.length - 1] : res;
+  const rows = ((item as { rows?: T[] } | undefined)?.rows ?? []) as T[];
+  const rowCount = (item as { rowCount?: number | null } | undefined)?.rowCount ?? rows.length;
+  return { rows, rowCount };
+}
+
 function createPgDbClient(connectionString: string): DbClient {
   const pool = new Pool({
     connectionString,
@@ -30,11 +37,40 @@ function createPgDbClient(connectionString: string): DbClient {
     max: 10,
   });
 
+  let roleStrategyPromise: Promise<'set_role' | 'direct_rls'> | null = null;
+  async function getRoleStrategy(tx: DbExecutor): Promise<'set_role' | 'direct_rls'> {
+    if (!roleStrategyPromise) {
+      roleStrategyPromise = (async () => {
+        const res = await tx.query<{
+          is_privileged: boolean;
+          can_set_role: boolean;
+        }>(
+          `SELECT (r.rolsuper OR r.rolbypassrls) AS is_privileged,
+                  COALESCE((SELECT pg_has_role(current_user, 'stockroom_app', 'MEMBER')), FALSE) AS can_set_role
+           FROM pg_roles r
+           WHERE r.rolname = current_user
+           LIMIT 1`,
+        );
+        const row = res.rows[0];
+        if (row?.can_set_role) {
+          return 'set_role';
+        }
+        // Fail closed: only skip SET LOCAL ROLE if current_user is non-superuser and lacks BYPASSRLS,
+        // so FORCE ROW LEVEL SECURITY still applies strictly to the connection role.
+        if (row && !row.is_privileged) {
+          return 'direct_rls';
+        }
+        throw new Error('Database role has BYPASSRLS/SUPERUSER and cannot assume stockroom_app');
+      })();
+    }
+    return roleStrategyPromise;
+  }
+
   return {
     driver: 'neon-pg',
     async query<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<QueryResult<T>> {
       const res = await pool.query(sql, params);
-      return { rows: res.rows as T[], rowCount: res.rowCount ?? res.rows.length };
+      return normalizePgResult<T>(res);
     },
     async withTransaction<T>(fn: (tx: DbExecutor) => Promise<T>): Promise<T> {
       const client = await pool.connect();
@@ -43,7 +79,7 @@ function createPgDbClient(connectionString: string): DbClient {
         const exec: DbExecutor = {
           async query<R = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<QueryResult<R>> {
             const res = await client.query(sql, params);
-            return { rows: res.rows as R[], rowCount: res.rowCount ?? res.rows.length };
+            return normalizePgResult<R>(res);
           },
         };
         const out = await fn(exec);
@@ -61,7 +97,10 @@ function createPgDbClient(connectionString: string): DbClient {
         throw new Error('Invalid tenant UUID');
       }
       return this.withTransaction(async (tx) => {
-        await tx.query('SET LOCAL ROLE stockroom_app');
+        const strategy = await getRoleStrategy(tx);
+        if (strategy === 'set_role') {
+          await tx.query('SET LOCAL ROLE stockroom_app');
+        }
         await tx.query("SELECT set_config('app.current_org_id', $1, true)", [orgId]);
         return fn(tx);
       });
@@ -129,8 +168,6 @@ export async function runMigrations(db: DbClient): Promise<void> {
   for (const file of files) {
     const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
     if (db.driver === 'pglite') {
-      // Split carefully only if needed, or execute via pg-compatible query
-      // PGlite supports multi-statement exec via simple protocol when no params are passed
       await runMultiStatementSql(db, sql);
     } else {
       await db.query(sql);

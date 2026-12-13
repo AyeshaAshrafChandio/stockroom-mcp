@@ -1,50 +1,10 @@
 import Stripe from 'stripe';
 import type { DbClient } from '../db/client.js';
 import type { AuthContext } from './auth.js';
+import { PLANS, type PlanDefinition } from './plans.js';
+import { processVerifiedStripeWebhook } from './stripeWebhook.js';
 
-export interface PlanDefinition {
-  id: 'starter' | 'growth' | 'enterprise';
-  name: string;
-  audience: string;
-  priceMonthlyUsd: number;
-  monthlyMcpLimit: number;
-  skuLimit: number;
-  teamLimit: number;
-  rlsMode: string;
-}
-
-export const PLANS: PlanDefinition[] = [
-  {
-    id: 'starter',
-    name: 'Starter',
-    audience: 'For single-warehouse trials',
-    priceMonthlyUsd: 0,
-    monthlyMcpLimit: 500,
-    skuLimit: 100,
-    teamLimit: 2,
-    rlsMode: 'Shared Neon tables + PostgreSQL RLS',
-  },
-  {
-    id: 'growth',
-    name: 'Growth',
-    audience: 'For scaling distributors',
-    priceMonthlyUsd: 49,
-    monthlyMcpLimit: 25000,
-    skuLimit: 5000,
-    teamLimit: 15,
-    rlsMode: 'Shared Neon tables + PostgreSQL RLS + MCP Apps',
-  },
-  {
-    id: 'enterprise',
-    name: 'Enterprise',
-    audience: 'For multi-warehouse operations',
-    priceMonthlyUsd: 199,
-    monthlyMcpLimit: 250000,
-    skuLimit: 100000,
-    teamLimit: 100,
-    rlsMode: 'Dedicated Neon branch/DB option + SSO + RLS',
-  },
-];
+export { PLANS, type PlanDefinition };
 
 function getStripeClient(): Stripe | null {
   const key = process.env.STRIPE_SECRET_KEY?.trim();
@@ -89,6 +49,10 @@ export async function checkAndIncrementMcpUsage(
 
 export async function getBillingSummary(db: DbClient, ctx: AuthContext) {
   const periodMonth = new Date().toISOString().slice(0, 7);
+  const compRes = await db.query<{ billing_status: string }>(
+    'SELECT billing_status FROM companies WHERE id = $1 LIMIT 1',
+    [ctx.orgId],
+  );
   const usage = await db.withTenantTx(ctx.orgId, async (tx) => {
     const res = await tx.query<{ mcp_tool_calls: number; updated_at: string }>(
       'SELECT mcp_tool_calls, updated_at FROM billing_usage_records WHERE period_month = $1',
@@ -107,6 +71,7 @@ export async function getBillingSummary(db: DbClient, ctx: AuthContext) {
   return {
     periodMonth,
     currentPlan: ctx.plan,
+    billingStatus: compRes.rows[0]?.billing_status ?? 'active',
     monthlyMcpLimit: ctx.monthlyMcpLimit,
     skuLimit: ctx.skuLimit,
     mcpCallsUsed: usage.mcpCalls,
@@ -151,6 +116,12 @@ export async function startPlanCheckout(
         orgId: ctx.orgId,
         targetPlan: plan.id,
       },
+      subscription_data: {
+        metadata: {
+          orgId: ctx.orgId,
+          targetPlan: plan.id,
+        },
+      },
       success_url: `${originUrl}/?billing=success&plan=${plan.id}`,
       cancel_url: `${originUrl}/?billing=cancelled`,
     });
@@ -180,7 +151,7 @@ export async function applyPlanUpgrade(
 ) {
   await db.query(
     `UPDATE companies
-     SET plan = $2, monthly_mcp_limit = $3, sku_limit = $4, updated_at = NOW()
+     SET plan = $2, monthly_mcp_limit = $3, sku_limit = $4, billing_status = 'active', updated_at = NOW()
      WHERE id = $1`,
     [orgId, plan.id, plan.monthlyMcpLimit, plan.skuLimit],
   );
@@ -194,21 +165,16 @@ export async function applyPlanUpgrade(
   });
 }
 
-export async function processStripeWebhook(db: DbClient, rawBody: Buffer, signature: string | undefined) {
-  const stripe = getStripeClient();
-  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
-  if (!stripe || !webhookSecret || !signature) {
-    throw new Error('Stripe webhook verification not configured');
-  }
-  const event = stripe.webhooks.constructEvent(rawBody, signature, webhookSecret);
-  if (event.type === 'checkout.session.completed') {
-    const session = event.data.object as Stripe.Checkout.Session;
-    const orgId = session.metadata?.orgId;
-    const targetPlan = session.metadata?.targetPlan as PlanDefinition['id'] | undefined;
-    const plan = PLANS.find((p) => p.id === targetPlan);
-    if (orgId && plan) {
-      await applyPlanUpgrade(db, orgId, null, plan, event.id);
-    }
-  }
-  return { received: true, type: event.type };
+export async function processStripeWebhook(
+  db: DbClient,
+  rawBody: string | Buffer | Uint8Array,
+  signature: string | undefined,
+  webhookSecret?: string,
+) {
+  return processVerifiedStripeWebhook(
+    db,
+    rawBody,
+    signature,
+    webhookSecret ?? process.env.STRIPE_WEBHOOK_SECRET,
+  );
 }

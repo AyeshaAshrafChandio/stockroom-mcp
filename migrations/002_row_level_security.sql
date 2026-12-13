@@ -8,12 +8,21 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'stockroom_app') THEN
     CREATE ROLE stockroom_app NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
   END IF;
+  EXECUTE format('GRANT stockroom_app TO %I', current_user);
+EXCEPTION WHEN insufficient_privilege THEN
+  NULL;
 END
 $$;
 
-GRANT USAGE ON SCHEMA public TO stockroom_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO stockroom_app;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO stockroom_app;
+DO $$
+BEGIN
+  GRANT USAGE ON SCHEMA public TO stockroom_app;
+  GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO stockroom_app;
+  GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO stockroom_app;
+EXCEPTION WHEN insufficient_privilege OR undefined_object THEN
+  NULL;
+END
+$$;
 
 -- Enable and FORCE RLS so even table owners / pooled queries under stockroom_app obey policies
 ALTER TABLE categories ENABLE ROW LEVEL SECURITY;

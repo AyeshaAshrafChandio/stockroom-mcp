@@ -17,8 +17,10 @@ export interface AuthContext {
   skuLimit: number;
 }
 
-function hashToken(rawToken: string): string {
-  const secret = process.env.BETTER_AUTH_SECRET || 'stockroom-dev-auth-secret';
+const RUNTIME_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
+
+function hashToken(rawToken: string, authSecret?: string): string {
+  const secret = authSecret?.trim() || process.env.BETTER_AUTH_SECRET?.trim() || RUNTIME_FALLBACK_SECRET;
   return crypto.createHmac('sha256', secret).update(rawToken).digest('hex');
 }
 
@@ -31,9 +33,9 @@ function slugify(name: string): string {
   return `${base}-${crypto.randomBytes(2).toString('hex')}`;
 }
 
-export async function createSession(db: DbClient, userId: string, companyId: string): Promise<string> {
+export async function createSession(db: DbClient, userId: string, companyId: string, authSecret?: string): Promise<string> {
   const rawToken = `stk_${crypto.randomBytes(28).toString('hex')}`;
-  const tokenHash = hashToken(rawToken);
+  const tokenHash = hashToken(rawToken, authSecret);
   await db.query(
     `INSERT INTO sessions (token_hash, user_id, company_id, expires_at)
      VALUES ($1, $2, $3, NOW() + INTERVAL '30 days')`,
@@ -42,11 +44,15 @@ export async function createSession(db: DbClient, userId: string, companyId: str
   return rawToken;
 }
 
-export async function revokeSession(db: DbClient, rawToken: string): Promise<void> {
-  await db.query('DELETE FROM sessions WHERE token_hash = $1', [hashToken(rawToken)]);
+export async function revokeSession(db: DbClient, rawToken: string, authSecret?: string): Promise<void> {
+  await db.query('DELETE FROM sessions WHERE token_hash = $1', [hashToken(rawToken, authSecret)]);
 }
 
-export async function resolveAuthContext(db: DbClient, rawToken: string | undefined): Promise<AuthContext | null> {
+export async function resolveAuthContext(
+  db: DbClient,
+  rawToken: string | undefined,
+  authSecret?: string,
+): Promise<AuthContext | null> {
   if (!rawToken) return null;
   const token = rawToken.replace(/^Bearer\s+/i, '').trim();
   if (!token) return null;
@@ -74,7 +80,7 @@ export async function resolveAuthContext(db: DbClient, rawToken: string | undefi
        AND s.expires_at > NOW()
        AND m.status = 'active'
      LIMIT 1`,
-    [hashToken(token)],
+    [hashToken(token, authSecret)],
   );
 
   const row = res.rows[0];

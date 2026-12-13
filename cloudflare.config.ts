@@ -1,10 +1,10 @@
 // Cloudflare CLI (cf 1.0+) typed deployment configuration for Stockroom AI Remote MCP Server
-// Deploy with: npx cf deploy
+// Deploy with: npx wrangler deploy (or npx cf deploy)
 
 export default {
-  name: 'stockroom-mcp-worker',
+  name: 'stockroom-mcp',
   main: 'workers/mcp-worker.ts',
-  compatibilityDate: '2026-12-13',
+  compatibilityDate: '2025-12-01',
   compatibilityFlags: ['nodejs_compat'],
   observability: {
     enabled: true,

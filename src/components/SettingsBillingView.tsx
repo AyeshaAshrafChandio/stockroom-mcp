@@ -169,6 +169,9 @@ export const SettingsBillingView: React.FC<SettingsBillingViewProps> = ({ auth, 
           </div>
           <div className="text-xs font-mono text-slate-700">
             Active Plan: <strong className="uppercase">{billing?.currentPlan || auth.plan}</strong>
+            {billing?.billingStatus ? (
+              <span className="ml-2 text-slate-500">({billing.billingStatus})</span>
+            ) : null}
           </div>
         </div>
 
