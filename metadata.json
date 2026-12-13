@@ -1,0 +1,6 @@
+{
+  "name": "Stockroom AI — Multi-Tenant Business Management & MCP Platform",
+  "description": "Multi-tenant inventory, purchasing, PostgreSQL RLS, and remote MCP Apps platform built for the Panaversity FDE Hackathon.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

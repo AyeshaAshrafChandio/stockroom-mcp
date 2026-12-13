@@ -1,0 +1,5 @@
+# Copy to .dev.vars for local Cloudflare Worker testing (never commit .dev.vars)
+DATABASE_URL="postgresql://user:password@ep-example.neon.tech/stockroom?sslmode=require"
+BETTER_AUTH_SECRET="replace-with-32-byte-random-secret"
+STRIPE_SECRET_KEY="sk_test_replace_me"
+APP_URL="https://stockroom-mcp-worker.your-subdomain.workers.dev"
