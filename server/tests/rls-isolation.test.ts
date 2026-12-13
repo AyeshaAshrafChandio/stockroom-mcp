@@ -12,8 +12,11 @@ let server: http.Server;
 let baseUrl: string;
 let crescentToken: string;
 let atlasToken: string;
+let prevAuthSecret: string | undefined;
 
 test.before(async () => {
+  prevAuthSecret = process.env.BETTER_AUTH_SECRET;
+  process.env.BETTER_AUTH_SECRET = prevAuthSecret || 'rls_isolation_test_secret_32_bytes_min';
   db = await getDb({ memory: true });
   await seedIfEmpty(db);
 
@@ -40,6 +43,11 @@ test.before(async () => {
 });
 
 test.after(async () => {
+  if (prevAuthSecret === undefined) {
+    delete process.env.BETTER_AUTH_SECRET;
+  } else {
+    process.env.BETTER_AUTH_SECRET = prevAuthSecret;
+  }
   if (server) {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

@@ -203,7 +203,6 @@ function openWorkerDb(
 
 export interface WorkerFactoryOptions {
   createDb?: (connectionString: string) => DbClient;
-  allowEphemeralAuthSecret?: boolean;
 }
 
 export function createStockroomWorker(options?: WorkerFactoryOptions) {
@@ -378,7 +377,7 @@ export function createStockroomWorker(options?: WorkerFactoryOptions) {
       }
 
       const authSecret = env.BETTER_AUTH_SECRET?.trim();
-      if (!authSecret && !options?.allowEphemeralAuthSecret) {
+      if (!authSecret) {
         return withCors(
           Response.json(
             {
@@ -430,9 +429,14 @@ export function createStockroomWorker(options?: WorkerFactoryOptions) {
           sessionIdGenerator: undefined,
           enableJsonResponse: true,
         });
-        await mcpServer.connect(transport);
-        const mcpResponse = await transport.handleRequest(request);
-        return withCors(mcpResponse, request, env);
+        try {
+          await mcpServer.connect(transport);
+          const mcpResponse = await transport.handleRequest(request);
+          return withCors(mcpResponse, request, env);
+        } finally {
+          await transport.close().catch(() => {});
+          await mcpServer.close().catch(() => {});
+        }
       } catch (err) {
         console.error('Worker /mcp execution error:', sanitizeErrorMessage(err));
         return withCors(

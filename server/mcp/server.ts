@@ -7,7 +7,7 @@ import {
 import { z } from 'zod';
 import type { DbClient } from '../db/client.js';
 import type { AuthContext } from '../services/auth.js';
-import { checkAndIncrementMcpUsage } from '../services/billing.js';
+import { checkAndIncrementMcpUsage } from '../services/plans.js';
 import {
   adjustStock,
   checkLowStock,

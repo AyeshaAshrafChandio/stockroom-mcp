@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import nodeCrypto from 'node:crypto';
 import { getDb, type DbClient } from '../db/client.js';
 import { DEMO_ACCOUNTS, seedIfEmpty } from '../db/seed.js';
-import { createSession } from '../services/auth.js';
+import { createSession, resolveAuthContext, resolveAuthSecret } from '../services/auth.js';
 import { createStockroomWorker, sanitizeErrorMessage } from '../../workers/mcp-worker.js';
 
 const TEST_AUTH_SECRET = 'phase1_worker_test_secret_32_bytes_minimum';
@@ -219,4 +220,77 @@ test('sanitizeErrorMessage redacts database URLs, Stripe secrets, and Bearer tok
   assert.ok(!sanitized.includes('whsec_xyz987'));
   assert.ok(!sanitized.includes('stk_abcdef'));
   assert.ok(sanitized.includes('[REDACTED_DB_URI]'));
+});
+
+test('Auth requires BETTER_AUTH_SECRET without auto-generation and preserves HMAC-SHA256 token hashing', async () => {
+  const prev = process.env.BETTER_AUTH_SECRET;
+  delete process.env.BETTER_AUTH_SECRET;
+  try {
+    assert.throws(() => resolveAuthSecret(), /BETTER_AUTH_SECRET environment variable is required/);
+    await assert.rejects(
+      () => resolveAuthContext(db, `Bearer ${crescentToken}`),
+      /BETTER_AUTH_SECRET environment variable is required/,
+    );
+  } finally {
+    if (prev !== undefined) {
+      process.env.BETTER_AUTH_SECRET = prev;
+    }
+  }
+
+  // Verify Web Crypto stored token_hash matches standard Node HMAC-SHA256 digest byte-for-byte
+  const expectedHash = nodeCrypto.createHmac('sha256', TEST_AUTH_SECRET).update(crescentToken).digest('hex');
+  const stored = await db.query<{ token_hash: string }>('SELECT token_hash FROM sessions WHERE token_hash = $1', [
+    expectedHash,
+  ]);
+  assert.equal(stored.rows.length, 1);
+  assert.equal(stored.rows[0].token_hash, expectedHash);
+});
+
+test('Worker and auth modules trigger zero disallowed global-scope operations on import', async () => {
+  const violations: string[] = [];
+  const origRandomBytes = nodeCrypto.randomBytes;
+  const origRandomFillSync = nodeCrypto.randomFillSync;
+  const origRandomUUID = nodeCrypto.randomUUID;
+  const origGetRandomValues = globalThis.crypto.getRandomValues.bind(globalThis.crypto);
+  const origSetTimeout = globalThis.setTimeout;
+  const origSetInterval = globalThis.setInterval;
+
+  nodeCrypto.randomBytes = ((...args: Parameters<typeof origRandomBytes>) => {
+    violations.push('node:crypto.randomBytes');
+    return origRandomBytes(...args);
+  }) as typeof nodeCrypto.randomBytes;
+  nodeCrypto.randomFillSync = ((...args: Parameters<typeof origRandomFillSync>) => {
+    violations.push('node:crypto.randomFillSync');
+    return origRandomFillSync(...args);
+  }) as typeof nodeCrypto.randomFillSync;
+  nodeCrypto.randomUUID = ((...args: Parameters<typeof origRandomUUID>) => {
+    violations.push('node:crypto.randomUUID');
+    return origRandomUUID(...args);
+  }) as typeof nodeCrypto.randomUUID;
+  globalThis.crypto.getRandomValues = ((array: Parameters<typeof origGetRandomValues>[0]) => {
+    violations.push('crypto.getRandomValues');
+    return origGetRandomValues(array);
+  }) as typeof globalThis.crypto.getRandomValues;
+  globalThis.setTimeout = ((...args: Parameters<typeof origSetTimeout>) => {
+    violations.push('setTimeout');
+    return origSetTimeout(...args);
+  }) as typeof globalThis.setTimeout;
+  globalThis.setInterval = ((...args: Parameters<typeof origSetInterval>) => {
+    violations.push('setInterval');
+    return origSetInterval(...args);
+  }) as typeof globalThis.setInterval;
+
+  try {
+    const cacheBust = `?audit=${Date.now()}`;
+    await import(`../services/auth.js${cacheBust}`);
+    await import(`../../workers/mcp-worker.js${cacheBust}`);
+    assert.deepEqual(violations, []);
+  } finally {
+    nodeCrypto.randomBytes = origRandomBytes;
+    nodeCrypto.randomFillSync = origRandomFillSync;
+    nodeCrypto.randomUUID = origRandomUUID;
+    globalThis.crypto.getRandomValues = origGetRandomValues;
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.setInterval = origSetInterval;
+  }
 });

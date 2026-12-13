@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import type { DbClient } from '../db/client.js';
 
@@ -17,11 +16,41 @@ export interface AuthContext {
   skuLimit: number;
 }
 
-const RUNTIME_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
+const textEncoder = new TextEncoder();
 
-function hashToken(rawToken: string, authSecret?: string): string {
-  const secret = authSecret?.trim() || process.env.BETTER_AUTH_SECRET?.trim() || RUNTIME_FALLBACK_SECRET;
-  return crypto.createHmac('sha256', secret).update(rawToken).digest('hex');
+function bytesToHex(bytes: Uint8Array): string {
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+function randomHex(byteLength: number): string {
+  const bytes = new Uint8Array(byteLength);
+  globalThis.crypto.getRandomValues(bytes);
+  return bytesToHex(bytes);
+}
+
+export function resolveAuthSecret(authSecret?: string): string {
+  const secret = authSecret?.trim() || process.env.BETTER_AUTH_SECRET?.trim();
+  if (!secret) {
+    throw new Error('BETTER_AUTH_SECRET environment variable is required');
+  }
+  return secret;
+}
+
+async function hashToken(rawToken: string, authSecret?: string): Promise<string> {
+  const secret = resolveAuthSecret(authSecret);
+  const key = await globalThis.crypto.subtle.importKey(
+    'raw',
+    textEncoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const signature = await globalThis.crypto.subtle.sign('HMAC', key, textEncoder.encode(rawToken));
+  return bytesToHex(new Uint8Array(signature));
 }
 
 function slugify(name: string): string {
@@ -30,12 +59,12 @@ function slugify(name: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '')
     .slice(0, 40) || 'company';
-  return `${base}-${crypto.randomBytes(2).toString('hex')}`;
+  return `${base}-${randomHex(2)}`;
 }
 
 export async function createSession(db: DbClient, userId: string, companyId: string, authSecret?: string): Promise<string> {
-  const rawToken = `stk_${crypto.randomBytes(28).toString('hex')}`;
-  const tokenHash = hashToken(rawToken, authSecret);
+  const rawToken = `stk_${randomHex(28)}`;
+  const tokenHash = await hashToken(rawToken, authSecret);
   await db.query(
     `INSERT INTO sessions (token_hash, user_id, company_id, expires_at)
      VALUES ($1, $2, $3, NOW() + INTERVAL '30 days')`,
@@ -45,7 +74,8 @@ export async function createSession(db: DbClient, userId: string, companyId: str
 }
 
 export async function revokeSession(db: DbClient, rawToken: string, authSecret?: string): Promise<void> {
-  await db.query('DELETE FROM sessions WHERE token_hash = $1', [hashToken(rawToken, authSecret)]);
+  const tokenHash = await hashToken(rawToken, authSecret);
+  await db.query('DELETE FROM sessions WHERE token_hash = $1', [tokenHash]);
 }
 
 export async function resolveAuthContext(
@@ -57,6 +87,7 @@ export async function resolveAuthContext(
   const token = rawToken.replace(/^Bearer\s+/i, '').trim();
   if (!token) return null;
 
+  const tokenHash = await hashToken(token, authSecret);
   const res = await db.query<{
     user_id: string;
     company_id: string;
@@ -80,7 +111,7 @@ export async function resolveAuthContext(
        AND s.expires_at > NOW()
        AND m.status = 'active'
      LIMIT 1`,
-    [hashToken(token, authSecret)],
+    [tokenHash],
   );
 
   const row = res.rows[0];
@@ -103,7 +134,9 @@ export async function resolveAuthContext(
 export async function registerCompanyAccount(
   db: DbClient,
   input: { companyName: string; fullName: string; email: string; password: string },
+  authSecret?: string,
 ): Promise<{ token: string; context: AuthContext }> {
+  const secret = resolveAuthSecret(authSecret);
   const normalizedEmail = input.email.trim().toLowerCase();
   const existing = await db.query('SELECT id FROM users WHERE email = $1', [normalizedEmail]);
   if (existing.rows.length > 0) {
@@ -158,8 +191,8 @@ export async function registerCompanyAccount(
     );
   });
 
-  const token = await createSession(db, created.userId, created.companyId);
-  const context = await resolveAuthContext(db, token);
+  const token = await createSession(db, created.userId, created.companyId, secret);
+  const context = await resolveAuthContext(db, token, secret);
   if (!context) throw new Error('Failed to resolve new session');
   return { token, context };
 }
@@ -167,7 +200,9 @@ export async function registerCompanyAccount(
 export async function loginAccount(
   db: DbClient,
   input: { email: string; password: string },
+  authSecret?: string,
 ): Promise<{ token: string; context: AuthContext }> {
+  const secret = resolveAuthSecret(authSecret);
   const normalizedEmail = input.email.trim().toLowerCase();
   const userRes = await db.query<{ id: string; password_hash: string }>(
     'SELECT id, password_hash FROM users WHERE email = $1',
@@ -193,8 +228,8 @@ export async function loginAccount(
     throw new Error('Your company membership has been revoked');
   }
 
-  const token = await createSession(db, user.id, membership.company_id);
-  const context = await resolveAuthContext(db, token);
+  const token = await createSession(db, user.id, membership.company_id, secret);
+  const context = await resolveAuthContext(db, token, secret);
   if (!context) throw new Error('Failed to create session');
   return { token, context };
 }
